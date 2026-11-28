@@ -1,0 +1,26 @@
+# {{ ansible_managed }}
+# Zabbix サーバーが動いていれば、CloudWatch に値を1つ送る（zabbix-heartbeat.timer から呼ばれる）。
+[Unit]
+Description=Send a heartbeat to CloudWatch while the Zabbix server is healthy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zabbix-heartbeat
+TimeoutStartSec=45
+
+# 設定
+Environment=HEARTBEAT_REGION={{ aws_region }}
+Environment=HEARTBEAT_NAMESPACE={{ zabbix_server_heartbeat_namespace }}
+Environment=HEARTBEAT_METRIC={{ zabbix_server_heartbeat_metric }}
+Environment=HEARTBEAT_API_URL={{ zabbix_server_api_url }}
+
+# root では動かさない。実行のたびに、権限のない一時的なユーザーを使う。
+DynamicUser=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+# AWS CLI の作業場所（ホームディレクトリがないため）
+Environment=HOME=/tmp

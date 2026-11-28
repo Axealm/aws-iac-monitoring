@@ -34,3 +34,14 @@ variable "cpu_threshold_percent" {
     error_message = "cpu_threshold_percent は 0 より大きく 100 以下にしてください。"
   }
 }
+
+variable "heartbeat_missing_minutes" {
+  description = "Zabbix のハートビートが何分続けて届かなければアラームにするか"
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.heartbeat_missing_minutes >= 2 && var.heartbeat_missing_minutes <= 15
+    error_message = "heartbeat_missing_minutes は 2 以上 15 以下にしてください。"
+  }
+}

@@ -56,17 +56,18 @@ flowchart LR
 
 | 項目 | 内容 | 確認の方法 |
 |---|---|---|
-| インフラをコードで作る | VPC、サブネット、セキュリティグループ、EC2 2台、IAM、S3、SNS、CloudWatch アラーム、AWS Budgets | `terraform apply`（計48リソース） |
+| インフラをコードで作る | VPC、サブネット、セキュリティグループ、EC2 2台、IAM、S3、SNS、CloudWatch アラーム、AWS Budgets | `terraform apply`（計50リソース） |
 | SSH なしで運用する | 22番を開けず、鍵も作らない。接続・設定・ポート転送はすべて SSM | `scripts/dev/verify-infra.sh` |
 | 設定をコードで入れる | Ansible のロール5つ（common / chrony / zabbix_agent / zabbix_server / web）。動的インベントリ | 2回目の実行で `changed=0` |
 | 監視設定もコードで入れる | Zabbix のテンプレート・ホスト・通知を Ansible で登録 | 2回目の実行で `changed=0` |
 | 障害を検知して通知する | サービス停止、HTTP の異常、CPU 負荷を検知し、発報と復旧をメールで通知 | [障害注入テスト](docs/fault-injection.md) 4種類 |
+| 監視が止まったことに気づく | Zabbix サーバーが1分ごとに CloudWatch へ値を送り、途絶えたらアラーム（ハートビート） | Zabbix サーバーを止める[障害注入テスト](docs/fault-injection.md)。2回 |
 | 検査を自動で回す | fmt / validate / tflint / checkov / ansible-lint / テスト / gitleaks | `scripts/dev/check.sh` と GitHub Actions |
 | 一から再現する | 環境を消して、コードだけで作り直す（destroy → apply → 設定 → 確認 → 障害注入 → destroy） | `scripts/dev/rebuild-test.sh`。途中の手直しなし、約16分 |
 
 ## 障害注入テストの結果（要約）
 
-web サーバーに4種類の障害を起こし、すべて検知と解消を確認しました（2026-11-27、各1回）。
+web サーバーに4種類の障害を起こし、すべて検知と解消を確認しました（2026-11-27、各1回）。監視サーバーの Zabbix を止めるテストは、あとから足しました（2026-11-29、2回）。
 
 | 注入した障害 | 検知したアラート | 注入から検知まで | 復旧から解消まで |
 |---|---|---|---|
@@ -74,9 +75,11 @@ web サーバーに4種類の障害を起こし、すべて検知と解消を確
 | chronyd を止める | Zabbix: chronyd 停止 | 30 秒以内 | 約 25 秒 |
 | CPU に負荷をかける | Zabbix: CPU 使用率 / CloudWatch: CPU アラーム | 128 秒 / 約 118 秒 | 約 55 秒 / 約 99 秒 |
 | おみくじ API を止める | Zabbix: API 停止、HTTP 502 | 9〜14 秒 | 約 25〜30 秒 |
+| Zabbix サーバーを止める | CloudWatch: ハートビートが途絶えた（Zabbix のアラートは 0 件） | 約 169 秒 | 約 116 秒 |
 
 - nginx とおみくじ API を別々に監視しているので、「nginx が止まった」と「nginx は動いているが裏の API が止まった（502）」を、アラートの組み合わせで区別できます。
 - CloudWatch の検知は、設計時の予想より早く出ました。ただし 1 回の結果で、値が届くタイミングしだいでは 5〜6 分かかります。
+- Zabbix サーバーを止めるテストは、最初は検知まで約 457 秒かかりました（設定は2分）。CloudWatch が欠けたデータを判定する仕組みが原因で、アラームの式を直して約 169 秒になりました。
 - 数値の読み方、スクリーンショット、試していないことは [docs/fault-injection.md](docs/fault-injection.md) にあります。
 
 ![Zabbix の障害の履歴](docs/images/zabbix-problems-history.jpg)
@@ -86,8 +89,8 @@ web サーバーに4種類の障害を起こし、すべて検知と解消を確
 | | Zabbix | CloudWatch + SNS |
 |---|---|---|
 | 見る場所 | OS の中 | OS の外（AWS 側） |
-| 監視するもの | サービス（nginx・おみくじ API・chronyd）の稼働、CPU、メモリ、ディスク、HTTP の応答 | EC2 のステータスチェック、CPU 使用率 |
-| 強み | 細かく、検知までの時間が安定している | Zabbix サーバー自身が止まっても、OS が応答しなくても分かる |
+| 監視するもの | サービス（nginx・おみくじ API・chronyd）の稼働、CPU、メモリ、ディスク、HTTP の応答 | EC2 のステータスチェック、CPU 使用率、Zabbix サーバーからのハートビート |
+| 強み | 細かく、検知までの時間が安定している | Zabbix サーバー自身が止まっても分かる（ハートビートが途絶える）。OS が応答しなくても分かる |
 | 弱み | Zabbix 自身が止まると何も届かない | サービスやプロセスの停止は分からない。検知までの時間が読めない |
 
 どちらの通知も、同じ SNS トピックからメールで届きます。
@@ -104,6 +107,7 @@ web サーバーに4種類の障害を起こし、すべて検知と解消を確
 | パスワードは初回にランダム生成して SSM Parameter Store に置く | リポジトリ・tfstate・平文のファイルのどこにも残さない。Zabbix の管理者の初期パスワード（公開されている値）も変更する |
 | Zabbix の API を外に公開しない | 設定を入れるときだけ SSM のポート転送を張る |
 | Zabbix の通知も SNS に流す | 通知の出口を1つにする。監視サーバーの IAM ロールに、そのトピックへの `sns:Publish` だけを許可（アクセスキーは置かない） |
+| Zabbix サーバーの停止は、ハートビートが途絶えることで検知する | Zabbix は、自分が止まったことを通知できない。「正常なときだけ値を送り、届かなくなったら異常」とすると、プロセスの停止のほか、送る経路が切れた場合も同じアラームで分かる |
 | Zabbix は 7.0 LTS | 作成時点で 8.0 LTS が出た直後で、Amazon Linux 2023 用パッケージの公開を確認できなかった |
 | スキャンは checkov、GitHub Actions はコミット SHA で固定 | 2026年3月に trivy-action のタグが改ざんされる事件があった。タグは付け替えられる |
 | 予算の通知は、クレジットで相殺する前の利用額で判定 | 無料プランでは請求額が 0 になり、既定のままでは通知が飛ばない |
@@ -188,6 +192,7 @@ bash scripts/dev/zabbix-forward.sh sleep 3600
 # 障害注入テスト
 bash scripts/fault-injection/run-all.sh             # nginx、chronyd、おみくじ API
 bash scripts/fault-injection/run-all.sh cpu-load    # CPU 負荷
+bash scripts/fault-injection/run.sh zabbix-server-stop   # 監視する側（Zabbix サーバー）を止める
 ```
 
 ### 7. 片付ける
@@ -261,8 +266,8 @@ docs/
 
 **監視**
 
-- Zabbix サーバーのプロセスだけが止まった場合の検知（EC2 が正常だと、今の構成では気づけない）
-- EC2 のステータスチェックのアラーム、監視サーバー自身の停止、エージェントに届かない状態のテスト
+- EC2 のステータスチェックのアラーム、監視サーバーの EC2 ごとの停止、エージェントに届かない状態のテスト
+- ハートビートの長い期間での誤報の有無（観察したのは10分間）。Zabbix サーバーが「動いているが応答しない」状態のテスト
 - 同じ障害注入の多数回の繰り返し（検知までの時間のばらつきの測定。実施したのは2回まで）
 - 通知先をメールからチャット（Slack など）にする。重要度による通知の出し分け
 - ログの監視、ディスクやメモリを使い切るテスト

@@ -1,7 +1,7 @@
 # 障害注入テスト
 
 監視が「実際に壊れたときに気づけるか」を確かめるために、わざと障害を起こしたテストの記録。
-実施日は 2026-11-27。対象は dev 環境の web サーバー（t3.micro、Amazon Linux 2023）。
+実施日は 2026-11-27（1〜4）と 2026-11-29（5）。対象は dev 環境の web サーバー（t3.micro、Amazon Linux 2023）。5 だけは監視サーバー（t3.small）が対象。
 
 - 手順はすべてスクリプトにしてある（`scripts/fault-injection/`）。
 - 時刻の記録は `docs/evidence/*.json` にある。この文書の数値は、その記録と CloudWatch のアラーム履歴から取った。
@@ -9,7 +9,7 @@
 
 ## 結果のまとめ
 
-4種類とも、期待したアラートが発報し、復旧させると解消した。出てはいけないアラートは出なかった。
+5種類とも、期待したアラートが発報し、復旧させると解消した。出てはいけないアラートは出なかった。
 
 | # | 注入した障害 | 検知したアラート | 注入から検知まで | 復旧から解消まで | 結果 |
 |---|---|---|---|---|---|
@@ -21,6 +21,9 @@
 | 4 | おみくじ API を止める | Zabbix: omikuji API is not running | 9 秒 | 約 25 秒 | PASS |
 | | | Zabbix: /omikuji returns 502 (nginx is up, the API behind it is down) | 14 秒 | 約 30 秒 | |
 | | | Zabbix: HTTP check of /omikuji failed | 14 秒 | 約 30 秒 | |
+| 5 | Zabbix サーバーを止める | CloudWatch: zabbix-heartbeat-missing が ALARM（Zabbix のアラートは 0 件） | 約 169 秒（直す前は約 457 秒） | 約 116 秒 | PASS |
+
+5 は、あとから足したテスト（下の「監視する側を止めるテスト」）。
 
 ### 数値の読み方（注記）
 
@@ -108,12 +111,15 @@ bash scripts/fault-injection/run-all.sh cpu-load
 
 # 1つだけ実行する場合
 bash scripts/fault-injection/run.sh nginx-stop
+
+# 監視する側（Zabbix サーバー）を止める。CloudWatch の検知と解消を待つので、5〜6分かかる
+bash scripts/fault-injection/run.sh zabbix-server-stop
 ```
 
 1つのテストは、次の順に進む。
 
 1. 発生中の障害が 0 件であることを確かめる（残っていれば中止する）。
-2. web サーバーに障害を注入する（SSM 経由）。
+2. web サーバーに障害を注入する（SSM 経由）。zabbix-server-stop だけは、監視サーバーに注入する。
 3. 期待するアラートが出るまで待ち、時刻を記録する。出てはいけないアラートが出ていないかも見る。
 4. 復旧させる。
 5. アラートが解消するまで待ち、時刻を記録する。
@@ -127,13 +133,44 @@ bash scripts/fault-injection/run.sh nginx-stop
 | chronyd-stop | `systemctl stop chronyd` | `systemctl start chronyd` |
 | omikuji-stop | `systemctl stop omikuji` | `systemctl start omikuji` |
 | cpu-load | CPU の数だけ空回りのループを動かす（`systemd-run`、止め忘れても 20 分で自動終了） | `systemctl stop fault-cpu-load` |
+| zabbix-server-stop | `systemctl stop zabbix-server`（監視サーバーで実行） | `systemctl start zabbix-server` |
 
 CPU クレジットは standard にしてあるので、負荷をかけても追加料金は出ない。
+
+## 監視する側を止めるテスト（2026-11-29 に追加）
+
+Zabbix サーバーのプロセスだけが止まると、Zabbix からのアラートは1通も届かなくなる。EC2 は正常なので、ステータスチェックと CPU のアラームも発報しない。最初の構成では、この状態に誰も気づけなかった（README の「今後の課題」に書いていた）。
+
+これを埋めるために、ハートビート（デッドマンスイッチ）を足した。
+
+- 監視サーバーが1分ごとに Zabbix サーバーの状態を確かめ、正常なときだけ CloudWatch に値を1つ送る（`zabbix-heartbeat.timer`）。
+- 確かめるのは3つ。`zabbix-server` のサービスが active、Zabbix サーバーが内部の統計の問い合わせ（`zabbix.stats`）に応答する、Zabbix の API が応答する。
+- CloudWatch のアラーム（`...-zabbix-heartbeat-missing`）は、値が2分続けて届かなければ ALARM になる。
+
+### 結果
+
+Zabbix サーバーを止め（`systemctl stop zabbix-server`）、CloudWatch が ALARM になったら起動した。2回実施した。
+
+| 回 | アラームの判定の方法 | 停止から ALARM まで | 起動から OK まで | Zabbix のアラート | メール |
+|---|---|---|---|---|---|
+| 1 | メトリクスを直接見る。欠けたデータは「異常」として扱う | 約 457 秒 | 約 109 秒 | 0 件 | ALARM と OK が届いた |
+| 2 | 欠けた1分を 0 として数える式（`FILL(heartbeat, 0)`）を見る | 約 169 秒 | 約 116 秒 | 0 件 | ALARM と OK が届いた |
+
+- **Zabbix のアラートが 0 件なのは、期待どおり。** 止まっている側は、自分が止まったことを通知できない。CloudWatch だけが検知した。
+- **1回目は、設定（2分）よりずっと遅かった。** CloudWatch は、値が欠けているとき、設定した期間より広い範囲の値を見る。その範囲の中に実際に届いた値が残っているうちは、そちらを使って OK のままにする。届いた値が範囲から出ていくまで、ALARM にならなかった。
+- **2回目は、欠けた1分を 0 として数える式に変えた。** 欠けた分も「0 が届いた」として扱われるので、2分ぶんの 0 がそろった時点で ALARM になった。約 169 秒には、止めてから最初に値が欠けるまでの時間（1分以内）、2分ぶんの判定、CloudWatch がアラームを評価する間隔（1分ごと）が含まれる。
+- **誤報は出なかった。** 式に変えたあと、10分間（30秒ごとに20回）アラームの状態を見て、すべて OK だった。ただし、観察したのはこの時間だけ。長い期間での誤報の有無は確かめていない。
+- 時刻の記録は `docs/evidence/zabbix-server-stop-run1.json`（1回目）と `docs/evidence/zabbix-server-stop.json`（2回目）。数値の読み方は、上の注記と同じ（アラームの状態は10秒おきに確認したので、10秒の幅がある）。
+
+### 環境を作った直後の動き
+
+アラームは「値が届かなければ異常」なので、`terraform apply` の直後、Ansible でハートビートを入れ終わるまでは ALARM になる。今回は apply の約2分後に ALARM になり、ハートビートが届き始めてから OK に戻った。SNS の購読を先に確認していれば、ALARM と OK のメールが1通ずつ届く。
 
 ## 実施していないこと
 
 - EC2 を止める・再起動するテスト（ステータスチェックのアラームと、Zabbix の「エージェントに届かない」の確認）
-- 監視サーバー自身を止めるテスト（CloudWatch だけが検知する、という想定の確認）
+- 監視サーバーの EC2 ごと止めるテスト（ハートビートが途絶えるので同じアラームが出る、という想定の確認。確認したのは、Zabbix サーバーのプロセスを止めた場合だけ）
+- ハートビートが送信をやめる条件のうち、「サービスが active でない」以外のテスト（Zabbix サーバーが応答しない、API が応答しない、CloudWatch に送れない）
 - ディスクやメモリを使い切るテスト
 - 同じテストの多数回の繰り返し（検知までの時間のばらつきの測定。実施したのは2回まで）
 
