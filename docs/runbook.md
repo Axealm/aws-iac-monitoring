@@ -37,6 +37,7 @@ bash scripts/dev/zabbix-forward.sh python3 scripts/dev/zabbix_api.py status
 | CPU utilization is above 80% for 2 minutes | Zabbix | 警告 | [CPU](#cpu) |
 | ...-cpu-high | CloudWatch | - | [CPU](#cpu) |
 | ...-status-check-failed | CloudWatch | - | [ステータスチェック](#ステータスチェック) |
+| ...-zabbix-heartbeat-missing | CloudWatch | - | [監視サーバー自身が止まったとき](#監視サーバー自身が止まったとき) |
 | Zabbix agent is not available（標準テンプレート） | Zabbix | 軽度 | [エージェントに届かない](#エージェントに届かない) |
 
 ## まず見ること
@@ -191,7 +192,31 @@ echo 'systemctl status zabbix-agent2 --no-pager | head -12' | bash scripts/dev/s
 
 ## 監視サーバー自身が止まったとき
 
-Zabbix が止まると、Zabbix からのアラートは届かなくなる。この場合に気づけるのは、CloudWatch のアラーム（`...-monitor-status-check-failed`、`...-monitor-cpu-high`）だけ。**このケースはテストしていない。**
+Zabbix が止まると、Zabbix からのアラートは届かなくなる。この場合に気づけるのは、CloudWatch のアラームだけ。
+
+- `...-zabbix-heartbeat-missing`: 監視サーバーが1分ごとに送る「Zabbix は動いている」という値が、2分続けて届かなかった。Zabbix サーバーのプロセスを止めるテストで、発報と解消を確認した（[障害注入テスト](fault-injection.md)）。
+- `...-monitor-status-check-failed`、`...-monitor-cpu-high`: EC2 の側の異常。**監視サーバーでは発報させていない。**
+
+`...-zabbix-heartbeat-missing` が出ている間は、**Zabbix からのアラートが来ないことを「異常なし」と読まない。** web サーバーの状態は、直接確かめる（[まず見ること](#まず見ること)）。
+
+- ハートビートが送られなかった理由を見る（どの確認で失敗したかが出る）:
+
+```bash
+echo 'journalctl -u zabbix-heartbeat.service --since "-15 min" --no-pager | grep "not sent" | tail -5' | bash scripts/dev/ssm-run.sh monitor
+```
+
+| 表示 | 意味 | 次に見るもの |
+|---|---|---|
+| check 'service' failed | `zabbix-server` のサービスが止まっている | `journalctl -u zabbix-server`、`/var/log/zabbix/zabbix_server.log` |
+| check 'stats' failed | サービスは動いているが、Zabbix サーバーが応答しない | 同上。データベース（postgresql）の状態 |
+| check 'api' failed | Web 画面の側（nginx、php-fpm）が応答しない | `systemctl status nginx php-fpm` |
+| put-metric-data failed | CloudWatch に送れない | IAM ロールの権限、外向きの通信（443 番） |
+| 何も出ていない | タイマーが動いていない、またはサーバーに入れない | `systemctl status zabbix-heartbeat.timer`、ステータスチェックのアラーム |
+
+この表のうち、実際に発生させて確認したのは1行目だけ。
+
+- 起動する: `echo 'systemctl start zabbix-server' | bash scripts/dev/ssm-run.sh monitor`。値が届き始めてから、2分ほどで OK に戻る。
+- 環境を作った直後（Ansible を実行する前）は、このアラームは ALARM になる。ハートビートが入ると OK に戻る。
 
 - 監視サーバーのサービスの確認:
 
@@ -199,7 +224,7 @@ Zabbix が止まると、Zabbix からのアラートは届かなくなる。こ
 echo 'systemctl is-active postgresql zabbix-server php-fpm nginx zabbix-agent2' | bash scripts/dev/ssm-run.sh monitor
 ```
 
-- Zabbix サーバーのプロセスだけが止まった場合（EC2 は正常）は、CloudWatch では検知できない。これは、今の構成の弱点。外から Zabbix の画面や API を定期的に確認する仕組みが必要になる（今後の課題）。
+- ハートビートは監視サーバー自身が送っている。サーバーごと止まった場合も値が途絶えるので同じアラームが出るはずだが、これは試していない。
 
 ## 通知が届かないとき
 

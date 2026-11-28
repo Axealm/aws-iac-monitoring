@@ -5,8 +5,9 @@
 #   bash scripts/fault-injection/run.sh chronyd-stop
 #   bash scripts/fault-injection/run.sh omikuji-stop
 #   bash scripts/fault-injection/run.sh cpu-load
+#   bash scripts/fault-injection/run.sh zabbix-server-stop
 #
-# 対象は web サーバーだけ。注入したあとは、必ず復旧まで実行する。
+# 対象は web サーバー（zabbix-server-stop だけは monitor サーバー）。注入したあとは、必ず復旧まで実行する。
 # 結果は docs/evidence/<シナリオ名>.json に保存される。
 set -euo pipefail
 

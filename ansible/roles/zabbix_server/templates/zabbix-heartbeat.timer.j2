@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# 1分ごとにハートビートを送る。CloudWatch のアラームは、{{ zabbix_server_heartbeat_interval }} ごとの値が途絶えたら発報する。
+[Unit]
+Description=Run zabbix-heartbeat every minute
+
+[Timer]
+OnCalendar={{ zabbix_server_heartbeat_interval }}
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

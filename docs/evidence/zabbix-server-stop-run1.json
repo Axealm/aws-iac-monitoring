@@ -1,0 +1,23 @@
+{
+  "scenario": "zabbix-server-stop",
+  "title": "Zabbix サーバーを止める（監視する側を止める）",
+  "target": "monitor",
+  "expect": [],
+  "detected": {},
+  "resolved": {},
+  "unexpected": [],
+  "result": "PASS",
+  "cloudwatch_alarm": "aws-iac-monitoring-dev-zabbix-heartbeat-missing",
+  "cloudwatch_before": "OK",
+  "injected_at": "2026-11-29T03:37:59+09:00",
+  "problems_while_injected": [],
+  "cloudwatch_alarm_at": "2026-11-29T03:45:36+09:00",
+  "cloudwatch_seconds_after_injection": 457,
+  "cloudwatch_state_while_injected": "ALARM",
+  "problems_before_recovery": [],
+  "recovered_at": "2026-11-29T03:45:42+09:00",
+  "cloudwatch_state_after_recovery": "OK",
+  "cloudwatch_ok_at": "2026-11-29T03:47:31+09:00",
+  "cloudwatch_seconds_after_recovery": 109,
+  "problems_after": []
+}

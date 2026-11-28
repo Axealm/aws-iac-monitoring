@@ -1,0 +1,56 @@
+---
+# Zabbix サーバー自身の監視（ハートビート）。
+# 1分ごとに Zabbix サーバーの状態を確かめ、動いていれば CloudWatch に値を送る。
+# 値が届かなくなったら、CloudWatch のアラーム（Terraform の modules/monitoring）が発報する。
+# 名前空間とメトリクス名は、scripts/dev/ansible.sh が Terraform の出力から取って渡す。
+
+- name: ハートビートの送り先が指定されていることを確認する
+  ansible.builtin.assert:
+    that:
+      - zabbix_server_heartbeat_namespace | length > 0
+      - zabbix_server_heartbeat_metric | length > 0
+    fail_msg: 環境変数 ZABBIX_HEARTBEAT_NAMESPACE / ZABBIX_HEARTBEAT_METRIC がありません。scripts/dev/ansible.sh から実行してください。
+    quiet: true
+
+- name: Zabbix サーバーの内部の統計を、このサーバーの中からだけ問い合わせられるようにする
+  ansible.builtin.copy:
+    content: |
+      # Ansible が管理しているファイル。
+      # ハートビート（/usr/local/bin/zabbix-heartbeat）が、サーバーの応答を確かめるために使う。
+      StatsAllowedIP=127.0.0.1
+    dest: /etc/zabbix/zabbix_server.d/20-stats.conf
+    owner: root
+    group: zabbix
+    mode: "0640"
+  notify: Zabbix サーバーを再起動する
+
+- name: ハートビートのスクリプトを配置する
+  ansible.builtin.copy:
+    src: zabbix-heartbeat.py
+    dest: /usr/local/bin/zabbix-heartbeat
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: ハートビートの systemd ユニットを配置する
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - zabbix-heartbeat.service
+    - zabbix-heartbeat.timer
+  register: zabbix_server_heartbeat_units
+
+# 設定を変えた Zabbix サーバーを、ハートビートを動かす前に再起動しておく
+- name: ここまでの変更を反映する
+  ansible.builtin.meta: flush_handlers
+
+- name: ハートビートのタイマーを起動し、起動時にも動くようにする
+  ansible.builtin.systemd_service:
+    name: zabbix-heartbeat.timer
+    state: "{{ 'restarted' if zabbix_server_heartbeat_units is changed else 'started' }}"
+    enabled: true
+    daemon_reload: "{{ zabbix_server_heartbeat_units is changed }}"

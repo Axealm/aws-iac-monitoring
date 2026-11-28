@@ -17,5 +17,9 @@ export ANSIBLE_SSM_BUCKET="${ANSIBLE_SSM_BUCKET:-$(terraform -chdir="$root/terra
 # Zabbix のアラートの通知先（SNS トピック。ARN にアカウント ID が入るので、ここで渡す）
 export ALERT_SNS_TOPIC_ARN="${ALERT_SNS_TOPIC_ARN:-$(terraform -chdir="$root/terraform/envs/dev" output -raw sns_topic_arn)}"
 
+# Zabbix サーバー自身の監視（ハートビート）の送り先
+export ZABBIX_HEARTBEAT_NAMESPACE="${ZABBIX_HEARTBEAT_NAMESPACE:-$(terraform -chdir="$root/terraform/envs/dev" output -raw heartbeat_namespace)}"
+export ZABBIX_HEARTBEAT_METRIC="${ZABBIX_HEARTBEAT_METRIC:-$(terraform -chdir="$root/terraform/envs/dev" output -raw heartbeat_metric_name)}"
+
 cd "$root/ansible"
 exec "$@"

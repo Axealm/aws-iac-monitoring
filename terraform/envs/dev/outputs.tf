@@ -40,3 +40,18 @@ output "alarm_names" {
   description = "作成した CloudWatch アラームの名前"
   value       = module.monitoring.alarm_names
 }
+
+output "heartbeat_namespace" {
+  description = "Zabbix のハートビートを送る CloudWatch の名前空間"
+  value       = module.monitoring.heartbeat_namespace
+}
+
+output "heartbeat_metric_name" {
+  description = "Zabbix のハートビートのメトリクス名"
+  value       = module.monitoring.heartbeat_metric_name
+}
+
+output "heartbeat_alarm_name" {
+  description = "Zabbix のハートビートが途絶えたときのアラームの名前"
+  value       = module.monitoring.heartbeat_alarm_name
+}

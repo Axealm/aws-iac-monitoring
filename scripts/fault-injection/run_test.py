@@ -5,11 +5,12 @@
   bash scripts/fault-injection/run.sh chronyd-stop
   bash scripts/fault-injection/run.sh omikuji-stop
   bash scripts/fault-injection/run.sh cpu-load
+  bash scripts/fault-injection/run.sh zabbix-server-stop
 
 流れ:
   1. 発生中の障害が 0 件であることを確かめる
-  2. web サーバーに障害を注入する（SSM 経由）
-  3. 期待するアラートが Zabbix（と、CPU の場合は CloudWatch）に出るまで待つ
+  2. 対象のサーバーに障害を注入する（SSM 経由）
+  3. 期待するアラートが Zabbix（と、シナリオによっては CloudWatch）に出るまで待つ
   4. 復旧させる
   5. アラートが解消するまで待つ
   6. 時刻の記録を docs/evidence/<シナリオ名>.json に保存する
@@ -32,6 +33,7 @@ from zabbix_api import Zabbix  # noqa: E402
 
 TARGET = "web"
 CPU_ALARM = "aws-iac-monitoring-dev-web-cpu-high"
+HEARTBEAT_ALARM = "aws-iac-monitoring-dev-zabbix-heartbeat-missing"
 
 SCENARIOS = {
     "nginx-stop": {
@@ -73,6 +75,22 @@ SCENARIOS = {
         "cloudwatch": True,
         "cloudwatch_timeout": 1080,
     },
+    # 監視する側を止める。Zabbix は自分が止まったことを通知できないので、Zabbix のアラートは
+    # 1件も出ないのが正しい。CloudWatch が、ハートビートが途絶えたことで検知する。
+    # 発生中の障害の一覧は、Web 画面の API とデータベースから読むので、サーバーが止まっていても取れる。
+    "zabbix-server-stop": {
+        "title": "Zabbix サーバーを止める（監視する側を止める）",
+        "target": "monitor",
+        "inject": "systemctl stop zabbix-server",
+        "recover": "systemctl start zabbix-server",
+        "expect": [],
+        "not_expect": [],
+        "detect_timeout": 0,
+        "cloudwatch": True,
+        "alarm": HEARTBEAT_ALARM,
+        "cloudwatch_timeout": 600,
+        "cloudwatch_poll": 10,
+    },
 }
 
 
@@ -88,10 +106,10 @@ def log(message):
     print("%s  %s" % (time.strftime("%H:%M:%S"), message), flush=True)
 
 
-def ssm(command):
-    """web サーバーでコマンドを実行する。成功したら True。"""
+def ssm(command, target):
+    """対象のサーバーでコマンドを実行する。成功したら True。"""
     result = subprocess.run(
-        ["bash", os.path.join(ROOT, "scripts", "dev", "ssm-run.sh"), TARGET],
+        ["bash", os.path.join(ROOT, "scripts", "dev", "ssm-run.sh"), target],
         input=command, text=True, capture_output=True,
     )
     return result.returncode == 0, (result.stdout + result.stderr).strip()
@@ -116,7 +134,10 @@ def main():
         print("使い方: run_test.py [%s]" % " | ".join(SCENARIOS), file=sys.stderr)
         return 2
     sc = SCENARIOS[name]
-    record = {"scenario": name, "title": sc["title"], "target": TARGET, "expect": sc["expect"],
+    target = sc.get("target", TARGET)
+    alarm = sc.get("alarm", CPU_ALARM)
+    poll = sc.get("cloudwatch_poll", 20)
+    record = {"scenario": name, "title": sc["title"], "target": target, "expect": sc["expect"],
               "detected": {}, "resolved": {}, "unexpected": [], "result": "FAIL"}
 
     z = Zabbix().login()
@@ -127,14 +148,18 @@ def main():
             log("発生中の障害が残っているので中止します: %s" % [p["name"] for p in before])
             return 1
         if sc["cloudwatch"]:
-            record["cloudwatch_alarm"] = CPU_ALARM
-            record["cloudwatch_before"] = alarm_state(CPU_ALARM)
+            record["cloudwatch_alarm"] = alarm
+            record["cloudwatch_before"] = alarm_state(alarm)
             log("CloudWatch アラームの事前の状態: %s" % record["cloudwatch_before"])
+            # ハートビートのアラームは、OK から ALARM に変わることを見たいので、OK で始める
+            if "alarm" in sc and record["cloudwatch_before"] != "OK":
+                log("CloudWatch アラームが OK ではないので中止します")
+                return 1
         log("事前確認: 発生中の障害は 0 件")
 
         # 2. 注入
         log("注入: %s" % sc["inject"])
-        ok, out = ssm(sc["inject"])
+        ok, out = ssm(sc["inject"], target)
         t_inject = now()
         record["injected_at"] = iso(t_inject)
         if not ok:
@@ -170,12 +195,12 @@ def main():
         record["problems_while_injected"] = [p["name"] for p in problems]
 
         if sc["cloudwatch"]:
-            log("CloudWatch アラームが ALARM になるのを待ちます（5分間隔の値を使うので時間がかかります）")
+            log("CloudWatch アラームが ALARM になるのを待ちます: %s" % alarm)
             cw_deadline = t_inject + sc["cloudwatch_timeout"]
-            state = alarm_state(CPU_ALARM)
+            state = alarm_state(alarm)
             while state != "ALARM" and now() < cw_deadline:
-                time.sleep(20)
-                state = alarm_state(CPU_ALARM)
+                time.sleep(poll)
+                state = alarm_state(alarm)
             if state == "ALARM":
                 record["cloudwatch_alarm_at"] = iso(now())
                 record["cloudwatch_seconds_after_injection"] = round(now() - t_inject)
@@ -183,10 +208,12 @@ def main():
             else:
                 log("CloudWatch アラームは時間内に ALARM になりませんでした（状態: %s）" % state)
             record["cloudwatch_state_while_injected"] = state
+            # CloudWatch を待っている間に、Zabbix の側に何が出ていたか（復旧の直前の状態）
+            record["problems_before_recovery"] = [p["name"] for p in z.problems()]
 
         # 4. 復旧
         log("復旧: %s" % sc["recover"])
-        ok, out = ssm(sc["recover"])
+        ok, out = ssm(sc["recover"], target)
         t_recover = now()
         record["recovered_at"] = iso(t_recover)
         if not ok:
@@ -212,10 +239,10 @@ def main():
         if sc["cloudwatch"] and record.get("cloudwatch_state_while_injected") == "ALARM":
             log("CloudWatch アラームが OK に戻るのを待ちます")
             cw_deadline = t_recover + 900
-            state = alarm_state(CPU_ALARM)
+            state = alarm_state(alarm)
             while state != "OK" and now() < cw_deadline:
-                time.sleep(20)
-                state = alarm_state(CPU_ALARM)
+                time.sleep(poll)
+                state = alarm_state(alarm)
             record["cloudwatch_state_after_recovery"] = state
             if state == "OK":
                 record["cloudwatch_ok_at"] = iso(now())

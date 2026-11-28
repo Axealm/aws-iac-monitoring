@@ -39,9 +39,17 @@ else
 fi
 printf '%-14s %s\n' "待ち受け" "$(ss -ltnH | awk '{print $4}' | sort -u | tr '\n' ' ')"
 printf '%-14s %s\n' "DB エラー" "$(grep -c -i 'database is down\|cannot connect to the database' /var/log/zabbix/zabbix_server.log) 件"
-[ "$(systemctl is-active postgresql zabbix-server php-fpm nginx zabbix-agent2 chronyd | sort -u)" = active ] || exit 1
+printf '%-14s %s / 直近の実行: %s\n' "ハートビート" "$(systemctl is-active zabbix-heartbeat.timer)" "$(systemctl show zabbix-heartbeat.service -p Result --value)"
+[ "$(systemctl is-active postgresql zabbix-server php-fpm nginx zabbix-agent2 chronyd zabbix-heartbeat.timer | sort -u)" = active ] || exit 1
+[ "$(systemctl show zabbix-heartbeat.service -p Result --value)" = success ] || exit 1
 [ "$bad" = 0 ] || exit 1
 EOF
+
+echo "===== 2b. Zabbix のハートビートのアラーム（CloudWatch） ====="
+hb_alarm="$(terraform -chdir=terraform/envs/dev output -raw heartbeat_alarm_name)"
+hb_state="$(aws cloudwatch describe-alarms --alarm-names "$hb_alarm" --query 'MetricAlarms[0].StateValue' --output text)"
+echo "$hb_alarm -> $hb_state"
+[ "$hb_state" = OK ] || failed=1
 
 echo "===== 3. 外から（この PC から）おみくじ API ====="
 web_ip="$(tf_json public_ips web)"

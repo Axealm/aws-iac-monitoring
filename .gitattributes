@@ -1,2 +1,4 @@
 # シェルスクリプトは、Windows で取り出しても改行を LF のままにする（CRLF だと bash で動かない）
 *.sh text eol=lf
+# サーバーに置いて実行するスクリプト（1行目の #! が CRLF だと動かない）
+*.py text eol=lf

@@ -18,3 +18,6 @@
 
 - name: アラートを SNS に送るスクリプトを置く
   ansible.builtin.import_tasks: alerts.yml
+
+- name: Zabbix サーバー自身の監視（ハートビート）を置く
+  ansible.builtin.import_tasks: heartbeat.yml

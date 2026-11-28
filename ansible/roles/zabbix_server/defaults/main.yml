@@ -18,3 +18,10 @@ zabbix_server_secret_names:
 
 # アラートの通知先の SNS トピック（scripts/dev/ansible.sh が環境変数で渡す）
 zabbix_server_sns_topic_arn: "{{ lookup('ansible.builtin.env', 'ALERT_SNS_TOPIC_ARN') }}"
+
+# Zabbix サーバー自身の監視（ハートビート）の送り先。
+# CloudWatch の名前空間とメトリクス名（scripts/dev/ansible.sh が Terraform の出力から取って渡す）
+zabbix_server_heartbeat_namespace: "{{ lookup('ansible.builtin.env', 'ZABBIX_HEARTBEAT_NAMESPACE') }}"
+zabbix_server_heartbeat_metric: "{{ lookup('ansible.builtin.env', 'ZABBIX_HEARTBEAT_METRIC') }}"
+# 送る間隔（systemd の OnCalendar の書き方）。アラームは1分ごとの値を見るので、変えるときは Terraform 側も合わせる
+zabbix_server_heartbeat_interval: minutely
