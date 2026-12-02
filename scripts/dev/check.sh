@@ -64,6 +64,7 @@ fi
 if run pytest; then
   echo "===== おみくじ API のテスト ====="
   python3 -m unittest discover -s app/omikuji -q || failed=1
+  python3 -m unittest discover -s scripts/ci -q || failed=1
   python3 -m py_compile scripts/dev/zabbix_api.py scripts/dev/zabbix_viewer.py scripts/fault-injection/run_test.py || failed=1
 fi
 

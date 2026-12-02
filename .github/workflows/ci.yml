@@ -1,6 +1,8 @@
 # PR と main への push で、手元の scripts/dev/check.sh と同じ検査を実行する。
 #
-# - AWS には接続しない（認証情報を渡していない）。apply は CI では行わない。
+# - 検査のジョブは AWS に接続しない（認証情報を渡していない）。
+# - plan のジョブだけが AWS に接続する。OIDC で読み取り専用のロールを使い、アクセスキーは置かない。
+#   apply は CI では行わない。
 # - 使う Actions は、タグではなくコミット SHA で固定している。
 #   タグは後から別のコミットに付け替えられるため（2026年3月の trivy-action の事例）。
 # - ツールの版は、手元（scripts/dev/install-*.sh）と同じにしている。
@@ -123,6 +125,43 @@ jobs:
 
       - name: 監視と障害注入のスクリプトの構文
         run: python -m py_compile scripts/dev/zabbix_api.py scripts/dev/zabbix_viewer.py scripts/fault-injection/run_test.py
+
+      - name: plan の要約を作るスクリプトのテスト
+        run: python -m unittest discover -s scripts/ci -v
+
+  plan:
+    name: Terraform plan (dev, read-only via OIDC)
+    # 同じリポジトリのブランチからの PR だけで動かす。
+    # フォークからの PR には、GitHub が OIDC のトークンも Secrets も渡さない。
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # OIDC のトークンを受け取るために必要
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: AWS の一時的な認証情報を得る（OIDC）
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          # ロールの ARN にはアカウント ID が入るので、Secrets に置く（ログでは伏せられる）
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+          aws-region: ap-northeast-1
+          role-session-name: github-actions-plan
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+
+      - name: terraform plan（要約だけを表示）
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: bash scripts/ci/terraform-plan.sh
 
   secrets:
     name: Secret scan (gitleaks)

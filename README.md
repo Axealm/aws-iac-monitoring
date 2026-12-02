@@ -56,13 +56,14 @@ flowchart LR
 
 | 項目 | 内容 | 確認の方法 |
 |---|---|---|
-| インフラをコードで作る | VPC、サブネット、セキュリティグループ、EC2 2台、IAM、S3、SNS、CloudWatch アラーム、AWS Budgets | `terraform apply`（計50リソース） |
+| インフラをコードで作る | VPC、サブネット、セキュリティグループ、EC2 2台、IAM、S3、SNS、CloudWatch アラーム、AWS Budgets | `terraform apply`（計53リソース） |
 | SSH なしで運用する | 22番を開けず、鍵も作らない。接続・設定・ポート転送はすべて SSM | `scripts/dev/verify-infra.sh` |
 | 設定をコードで入れる | Ansible のロール5つ（common / chrony / zabbix_agent / zabbix_server / web）。動的インベントリ | 2回目の実行で `changed=0` |
 | 監視設定もコードで入れる | Zabbix のテンプレート・ホスト・通知を Ansible で登録 | 2回目の実行で `changed=0` |
 | 障害を検知して通知する | サービス停止、HTTP の異常、CPU 負荷を検知し、発報と復旧をメールで通知 | [障害注入テスト](docs/fault-injection.md) 4種類 |
 | 監視が止まったことに気づく | Zabbix サーバーが1分ごとに CloudWatch へ値を送り、途絶えたらアラーム（ハートビート） | Zabbix サーバーを止める[障害注入テスト](docs/fault-injection.md)。2回 |
 | 検査を自動で回す | fmt / validate / tflint / checkov / ansible-lint / テスト / gitleaks | `scripts/dev/check.sh` と GitHub Actions |
+| PR で変更の規模が分かる | PR ごとに CI が dev 環境の `terraform plan` を実行し、リソースの種類と操作ごとの件数を表示する。認証は OIDC で、アクセスキーは置かない。ロールは読み取りだけ | GitHub Actions の plan ジョブ（環境を消した状態で確認） |
 | 一から再現する | 環境を消して、コードだけで作り直す（destroy → apply → 設定 → 確認 → 障害注入 → destroy） | `scripts/dev/rebuild-test.sh`。途中の手直しなし、約16分 |
 
 ## 障害注入テストの結果（要約）
@@ -109,6 +110,8 @@ web サーバーに4種類の障害を起こし、すべて検知と解消を確
 | Zabbix の通知も SNS に流す | 通知の出口を1つにする。監視サーバーの IAM ロールに、そのトピックへの `sns:Publish` だけを許可（アクセスキーは置かない） |
 | Zabbix サーバーの停止は、ハートビートが途絶えることで検知する | Zabbix は、自分が止まったことを通知できない。「正常なときだけ値を送り、届かなくなったら異常」とすると、プロセスの停止のほか、送る経路が切れた場合も同じアラームで分かる |
 | Zabbix は 7.0 LTS | 作成時点で 8.0 LTS が出た直後で、Amazon Linux 2023 用パッケージの公開を確認できなかった |
+| CI から AWS への認証は OIDC にし、ロールは読み取りだけにした | GitHub にアクセスキーを置かずに済む。ロールを使えるのは、このリポジトリの PR で動くワークフローだけ。AWS 管理の `ReadOnlyAccess` は、SSM Parameter Store の値（Zabbix のパスワード）まで読めるので使わず、plan に必要な読み取りだけを書いた |
+| CI では plan の全文を表示せず、件数の要約だけを出す | 公開リポジトリなので、ARN（アカウント ID）や IP アドレスがログに残らないようにする。全文を伏せ字にする方法は、伏せ漏れが起きうる。値を最初から取り出さない形にした |
 | スキャンは checkov、GitHub Actions はコミット SHA で固定 | 2026年3月に trivy-action のタグが改ざんされる事件があった。タグは付け替えられる |
 | 予算の通知は、クレジットで相殺する前の利用額で判定 | 無料プランでは請求額が 0 になり、既定のままでは通知が飛ばない |
 | T3 の CPU クレジットは standard | 既定の unlimited は、負荷が続くと追加料金が出る。障害注入で CPU 負荷をかけるため |
@@ -212,7 +215,15 @@ bash scripts/dev/check.sh            # すべて
 bash scripts/dev/check.sh checkov    # 1つだけ（gitleaks / fmt / validate / tflint / checkov / pytest / ansible）
 ```
 
-同じ検査を、PR と main への push で GitHub Actions が実行します（[.github/workflows/ci.yml](.github/workflows/ci.yml)）。CI は AWS に接続せず、apply もしません。
+同じ検査を、PR と main への push で GitHub Actions が実行します（[.github/workflows/ci.yml](.github/workflows/ci.yml)）。検査のジョブは AWS に接続しません。
+
+PR では、これに加えて dev 環境の `terraform plan` を実行します。
+
+- 認証は OIDC です。GitHub にアクセスキーは置いていません。使うロール（`terraform/bootstrap/github_oidc.tf`）は読み取りだけで、apply は CI では行いません。
+- 表示するのは、リソースの種類と、作成・変更・削除・作り直しの件数だけです。plan の全文は表示しません（[scripts/ci/plan_summary.py](scripts/ci/plan_summary.py)）。
+- 接続を許可する IP とメールアドレスには、仮の値を渡しています。
+- 実際の CI のログを調べ、アカウント ID、ARN、IP アドレス、メールアドレスが出ていないことを確かめました。ロールの ARN とバケット名は `***` に置き換わります。認証の Action が、ロールの内部 ID（`AROA` で始まる文字列）を1行出します。これは識別子で、認証情報ではありません。
+- フォークからの PR では動きません。自分のリポジトリで使う場合は、bootstrap の変数 `github_oidc_subject_prefix` を変え、Secrets に `AWS_PLAN_ROLE_ARN` と `TF_STATE_BUCKET` を登録します。
 
 ## 費用
 
@@ -235,7 +246,7 @@ bash scripts/dev/check.sh checkov    # 1つだけ（gitleaks / fmt / validate / 
 
 ```
 terraform/
-  bootstrap/            state 用 S3 バケットと AWS Budgets（ここだけ state は手元に置く）
+  bootstrap/            state 用 S3 バケット、AWS Budgets、CI 用の OIDC とロール（ここだけ state は手元に置く）
   modules/
     network/            VPC、サブネット、ルート、セキュリティグループ
     compute/            EC2、IAM ロール、Ansible の転送用バケット
@@ -250,6 +261,7 @@ ansible/
 app/omikuji/            おみくじ API（Python の標準ライブラリだけ）とテスト
 scripts/
   dev/                  ツールの導入、検査、plan / apply、確認用のスクリプト
+  ci/                   CI で plan を実行し、要約を作るスクリプトとテスト
   fault-injection/      障害注入テスト
 docs/
   fault-injection.md    障害注入テストの結果
@@ -283,7 +295,9 @@ docs/
 
 **運用**
 
-- CI からの `terraform plan` / `apply`（OIDC で、アクセスキーを使わない構成にする）
+- CI からの `terraform apply`（今は plan だけ。apply は手元で、plan を確認してから行っている）
+- dev 環境が動いている状態での CI の plan（確認したのは、環境を消した状態だけ。動いているときに読み取りの権限が足りるかは未確認）
+- CI の plan の対象は dev 環境だけ（bootstrap は対象外）
 - 環境の追加（dev 以外）と、モジュールの版の管理
 - IAM ユーザーの権限を、管理者の権限から必要な範囲に絞る
 
