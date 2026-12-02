@@ -222,6 +222,7 @@ PR では、これに加えて dev 環境の `terraform plan` を実行します
 - 認証は OIDC です。GitHub にアクセスキーは置いていません。使うロール（`terraform/bootstrap/github_oidc.tf`）は読み取りだけで、apply は CI では行いません。
 - 表示するのは、リソースの種類と、作成・変更・削除・作り直しの件数だけです。plan の全文は表示しません（[scripts/ci/plan_summary.py](scripts/ci/plan_summary.py)）。
 - 接続を許可する IP とメールアドレスには、仮の値を渡しています。
+- 実際の CI のログを調べ、アカウント ID、ARN、IP アドレス、メールアドレスが出ていないことを確かめました。ロールの ARN とバケット名は `***` に置き換わります。認証の Action が、ロールの内部 ID（`AROA` で始まる文字列）を1行出します。これは識別子で、認証情報ではありません。
 - フォークからの PR では動きません。自分のリポジトリで使う場合は、bootstrap の変数 `github_oidc_subject_prefix` を変え、Secrets に `AWS_PLAN_ROLE_ARN` と `TF_STATE_BUCKET` を登録します。
 
 ## 費用
