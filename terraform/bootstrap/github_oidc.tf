@@ -41,14 +41,14 @@ data "aws_iam_policy_document" "ci_plan_assume_role" {
     condition {
       test     = "StringEquals"
       variable = "${local.github_oidc_host}:sub"
-      values   = ["repo:${var.github_repository}:pull_request"]
+      values   = ["${var.github_oidc_subject_prefix}:pull_request"]
     }
   }
 }
 
 resource "aws_iam_role" "ci_plan" {
   name                 = "${var.project}-ci-plan"
-  description          = "Read-only role for terraform plan in GitHub Actions (pull requests of ${var.github_repository})."
+  description          = "Read-only role for terraform plan in GitHub Actions (pull requests of one repository)."
   assume_role_policy   = data.aws_iam_policy_document.ci_plan_assume_role.json
   max_session_duration = 3600
 }

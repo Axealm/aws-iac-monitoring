@@ -32,13 +32,18 @@ variable "budget_email" {
   }
 }
 
-variable "github_repository" {
-  description = "CI から terraform plan を実行できる GitHub リポジトリ（owner/name）"
+# GitHub が OIDC のトークンに入れる sub の先頭部分。リポジトリごとに決まっている。
+# 新しいリポジトリでは、名前に加えて、変わらない ID が入る（repo:OWNER@ID/NAME@ID）。
+# リポジトリを消して同じ名前で作り直しても、別の ID になるので一致しない。
+# 値は次のコマンドで確かめる（推測で書かない）:
+#   gh api repos/OWNER/NAME/actions/oidc/customization/sub --jq .sub_claim_prefix
+variable "github_oidc_subject_prefix" {
+  description = "CI から terraform plan を実行できる GitHub リポジトリの、OIDC の sub の先頭部分"
   type        = string
-  default     = "Axealm/aws-iac-monitoring"
+  default     = "repo:Axealm@167041941/aws-iac-monitoring@1473938085"
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
-    error_message = "github_repository は owner/name の形で指定してください。"
+    condition     = can(regex("^repo:[A-Za-z0-9_.@-]+/[A-Za-z0-9_.@-]+$", var.github_oidc_subject_prefix))
+    error_message = "github_oidc_subject_prefix は repo:OWNER/NAME か repo:OWNER@ID/NAME@ID の形で指定してください。"
   }
 }

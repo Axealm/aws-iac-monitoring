@@ -4,8 +4,10 @@
 # 予算の通知を受け取るメールアドレス
 budget_email = "you@example.com"
 
-# CI から terraform plan を実行できる GitHub リポジトリ。フォークして使う場合は自分のものに変える
-# github_repository = "Axealm/aws-iac-monitoring"
+# CI から terraform plan を実行できる GitHub リポジトリ。フォークして使う場合は自分のものに変える。
+# 値は次のコマンドで確かめる:
+#   gh api repos/OWNER/NAME/actions/oidc/customization/sub --jq .sub_claim_prefix
+# github_oidc_subject_prefix = "repo:OWNER@123456/NAME@7890123"
 
 # 月額の予算（米ドル）。既定は 7（約 1,000 円）
 # budget_limit_usd = "7"
