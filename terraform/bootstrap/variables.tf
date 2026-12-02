@@ -31,3 +31,14 @@ variable "budget_email" {
     error_message = "budget_email にはメールアドレスを指定してください。"
   }
 }
+
+variable "github_repository" {
+  description = "CI から terraform plan を実行できる GitHub リポジトリ（owner/name）"
+  type        = string
+  default     = "Axealm/aws-iac-monitoring"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "github_repository は owner/name の形で指定してください。"
+  }
+}
